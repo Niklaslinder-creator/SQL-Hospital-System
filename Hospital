@@ -1,0 +1,202 @@
+CREATE TYPE Dringlichkeit AS ENUM (
+    'dringliche Operation',
+    'elektive Operation',
+    'frühelektive Operation',
+    'Notoperation'
+);
+
+CREATE TYPE Zahlungsart AS ENUM (
+    'Selbstzahler',
+    'Versichert'
+);
+
+CREATE SEQUENCE VorfallID_seq
+    START 1
+    INCREMENT 1
+    MINVALUE 1;
+
+
+CREATE TABLE "Ärzt_in" (
+  LANR         CHAR(9) PRIMARY KEY CHECK (regexp_full_match(LANR, '[0-9]{9}')),
+  Name         STRUCT(Titel VARCHAR, Vorname VARCHAR, Nachname VARCHAR) NOT NULL,
+  Geburtsdatum DATE NOT NULL CHECK (Geburtsdatum > DATE '1958-11-17'),
+  Fachgebiet   VARCHAR NOT NULL,
+  Sprachen     VARCHAR[] NOT NULL CHECK (len(Sprachen) > 0)
+);
+
+CREATE TABLE Patient_in (
+    Versichertennummer CHAR(10) PRIMARY KEY,
+    Name STRUCT(Titel VARCHAR, Vorname VARCHAR, Nachname VARCHAR) NOT NULL,
+    Geburtsdatum DATE NOT NULL,
+    Geschlecht CHAR(1),
+
+    CHECK (regexp_full_match(Versichertennummer, '[A-Z][0-9]{9}')),
+    CHECK (Geschlecht IN ('d', 'w', 'm')),
+    CHECK (struct_extract(Name, 'Vorname') IS NOT NULL
+       AND struct_extract(Name, 'Nachname') IS NOT NULL)
+);
+
+
+CREATE TABLE Gesundheitseinrichtung (
+    SteuerID CHAR(11) NOT NULL,
+    Name VARCHAR NOT NULL,
+    Bundesland CHAR(5) NOT NULL,
+    Adresse VARCHAR NOT NULL,
+    Umsatz DECIMAL(15,2) NOT NULL,
+    Fachrichtung VARCHAR,
+    Zahlungsart Zahlungsart,
+    Bettenanzahl USMALLINT,
+    ist_Uniklinikum BOOLEAN,
+    Bettenauslastung FLOAT DEFAULT NULL,
+
+    PRIMARY KEY (SteuerID, Name),
+
+    CHECK (regexp_full_match(SteuerID, 'DE[0-9]{9}')),
+
+    CHECK (
+        Bundesland IN (
+            'DE-BB', 'DE-BE', 'DE-BW', 'DE-BY',
+            'DE-HB', 'DE-HE', 'DE-HH', 'DE-MV',
+            'DE-NI', 'DE-NW', 'DE-RP', 'DE-SH',
+            'DE-SL', 'DE-SN', 'DE-ST', 'DE-TH'
+        )
+    ),
+
+    CHECK (Umsatz >= 0),
+    CHECK (Bettenanzahl <= 1500),
+    CHECK (Bettenauslastung BETWEEN 0 AND 1),
+
+    CHECK (
+        (
+            Fachrichtung IS NOT NULL
+            AND Zahlungsart IS NOT NULL
+            AND Bettenanzahl IS NULL
+            AND ist_Uniklinikum IS NULL
+            AND Bettenauslastung IS NULL
+        )
+        OR
+        (
+            Fachrichtung IS NULL
+            AND Zahlungsart IS NULL
+            AND Bettenanzahl IS NOT NULL
+            AND ist_Uniklinikum IS NOT NULL
+        )
+    )
+);
+
+
+CREATE TABLE angestellt (
+    LANR CHAR(9) NOT NULL REFERENCES Ärzt_in(LANR),
+    SteuerID CHAR(11) NOT NULL,
+    Name VARCHAR NOT NULL,
+    Einstellungsdatum DATE NOT NULL,
+
+    PRIMARY KEY (LANR, SteuerID, Name),
+
+    FOREIGN KEY (SteuerID, Name)
+        REFERENCES Gesundheitseinrichtung(SteuerID, Name),
+
+    CHECK (
+        strftime(Einstellungsdatum, '%m-%d')
+        NOT IN (
+            '01-01', '03-08', '05-01',
+            '10-03', '12-25', '12-26'
+        )
+    )
+);
+
+
+CREATE TABLE Diagnose (
+    ICD CHAR(3) PRIMARY KEY,
+    Zusatzinformation CHAR(1) NOT NULL,
+    Beschreibung VARCHAR,
+
+    CHECK (regexp_full_match(ICD, '[A-Z][0-9]{2}')),
+    CHECK (Zusatzinformation IN ('A', 'B', 'G', 'L', 'R', 'V'))
+);
+
+
+CREATE TABLE Termin (
+    ID UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    Zeitpunkt TIMESTAMP NOT NULL,
+    ist_Neupatient_in BOOLEAN NOT NULL,
+    Zusatzgebühren DECIMAL(5,2) NOT NULL DEFAULT 0,
+    LANR CHAR(9) NOT NULL REFERENCES "Ärzt_in"(LANR),
+
+    CHECK (Zusatzgebühren BETWEEN 0 AND 500),
+    UNIQUE (LANR, Zeitpunkt)
+);
+
+
+CREATE TABLE stellt (
+    LANR CHAR(9) NOT NULL REFERENCES Ärzt_in(LANR),
+    ICD CHAR(3) NOT NULL REFERENCES Diagnose(ICD),
+    Zeitpunkt TIMESTAMP NOT NULL,
+
+    PRIMARY KEY (LANR, ICD)
+);
+
+
+CREATE TABLE hat (
+    ICD CHAR(3) NOT NULL REFERENCES Diagnose(ICD),
+    ID UUID NOT NULL REFERENCES Termin(ID),
+    Versichertennummer CHAR(10) NOT NULL
+        REFERENCES Patient_in(Versichertennummer),
+
+    PRIMARY KEY (ICD, ID)
+);
+
+
+CREATE TABLE "OP-Saal" (
+    SteuerID CHAR(11) NOT NULL,
+    Name VARCHAR NOT NULL,
+    Raumnummer UTINYINT NOT NULL,
+
+    PRIMARY KEY (SteuerID, Name, Raumnummer),
+
+    FOREIGN KEY (SteuerID, Name)
+        REFERENCES Gesundheitseinrichtung(SteuerID, Name),
+
+    CHECK (Raumnummer BETWEEN 0 AND 19)
+);
+
+
+CREATE TABLE liegt_in (
+    Versichertennummer CHAR(10) NOT NULL REFERENCES Patient_in(Versichertennummer),
+    SteuerID           CHAR(11) NOT NULL,
+    Name               VARCHAR  NOT NULL,
+    VorfallID          UINTEGER NOT NULL DEFAULT nextval('VorfallID_seq'),
+
+    PRIMARY KEY (Versichertennummer, SteuerID, Name),
+    FOREIGN KEY (SteuerID, Name) REFERENCES Gesundheitseinrichtung(SteuerID, Name)
+);
+CREATE TABLE OP (
+    VorfallID          UINTEGER PRIMARY KEY DEFAULT nextval('VorfallID_seq'),
+    Dringlichkeit      Dringlichkeit NOT NULL,
+    ist_Vollnarkose    BOOLEAN NOT NULL,
+    Datum              DATE NOT NULL,
+    Startzeit          TIME NOT NULL,
+    Endzeit            TIME NOT NULL,
+    SteuerID           CHAR(11) NOT NULL,
+    Name               VARCHAR NOT NULL,
+    Raumnummer         UTINYINT NOT NULL,
+    Versichertennummer CHAR(10) REFERENCES Patient_in(Versichertennummer),
+    FOREIGN KEY (SteuerID, Name, Raumnummer)
+        REFERENCES "OP-Saal"(SteuerID, Name, Raumnummer),
+    CHECK (VorfallID >= 1),
+    CHECK (
+        (hour(Endzeit) * 60 + minute(Endzeit))
+        - (hour(Startzeit) * 60 + minute(Startzeit))
+        BETWEEN 15 AND 540
+    )
+);
+CREATE OR REPLACE VIEW Bettenauslastung AS
+SELECT
+    g.SteuerID,
+    g.Name,
+    CAST(CAST(COUNT(l.VorfallID) AS DOUBLE) / g.Bettenanzahl AS FLOAT) AS Bettenauslastung
+FROM Gesundheitseinrichtung g
+LEFT JOIN liegt_in l
+    ON l.SteuerID = g.SteuerID AND l.Name = g.Name
+WHERE g.Bettenanzahl IS NOT NULL
+GROUP BY g.SteuerID, g.Name, g.Bettenanzahl;
